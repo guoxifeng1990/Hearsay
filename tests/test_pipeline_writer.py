@@ -33,7 +33,12 @@ from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionResult
 from hearsay.transcription.pipeline import TranscriptionPipeline
-from hearsay.transcription.speaker_id import SpeakerIdentifier, SpeakerTracker, kaldi_fbank
+from hearsay.transcription.speaker_id import (
+    SpeakerIdentifier,
+    SpeakerSegmenter,
+    SpeakerTracker,
+    kaldi_fbank,
+)
 
 OUT = Path(tempfile.mkdtemp(prefix="hearsay_test_"))
 
@@ -311,6 +316,99 @@ check("speaker" not in res6[0].segments[0], "partial speaker tags cleared after 
 feats = kaldi_fbank(np.zeros(16000, dtype=np.float32))
 check(feats.shape == (98, 80), f"fbank: 1s -> 98 frames x 80 mels ({feats.shape})")
 check(kaldi_fbank(np.zeros(100, dtype=np.float32)).shape == (0, 80), "fbank: sub-frame audio -> empty")
+
+print("== Speaker turns (segmentation + text split) ==")
+
+
+class _FakeSegSession:
+    """Stands in for the pyannote ONNX session: returns fixed powerset classes."""
+
+    def __init__(self, classes):
+        self.classes = classes
+
+    def run(self, _outputs, _inputs):
+        scores = np.full((1, 589, 7), -10.0, dtype=np.float32)
+        for i, c in enumerate(self.classes[:589]):
+            scores[0, i, c] = 0.0
+        return [scores]
+
+
+def _segmenter(classes):
+    sg = SpeakerSegmenter(model_path="unused.onnx")
+    sg._session, sg._input_name = _FakeSegSession(classes), "x"
+    return sg
+
+
+fps = 16000 / 270  # frames per second
+cls = [0] * int(0.3 * fps) + [1] * int(2.0 * fps) + [2] * int(0.2 * fps) + [1] * int(0.5 * fps) \
+    + [4] * int(0.3 * fps) + [2] * int(2.5 * fps)
+turns = _segmenter(cls).turns(np.zeros(int(5.8 * 16000), dtype=np.float32))
+check(len(turns) == 2, f"blip < 0.5s merged, overlap keeps current speaker -> 2 turns ({turns})")
+check(abs(turns[0][0]) < 1e-9 and abs(turns[-1][1] - 5.8) < 0.01, "turns cover the whole audio")
+b_frame = len(cls) - int(2.5 * fps)
+check(abs(turns[1][0] - b_frame * 270 / 16000) < 1e-6, f"turn boundary where speaker B takes over ({turns[1][0]:.2f}s)")
+check(_segmenter([1] * 589).turns(np.zeros(16000 * 4, dtype=np.float32)) == [(0.0, 4.0)],
+      "single voice -> one turn")
+
+
+class _FixedTurns:
+    def __init__(self, turns):
+        self._t = turns
+
+    def turns(self, audio):
+        return self._t
+
+
+def _w(spec):
+    """[(word, start, end)] -> faster-whisper style word dicts."""
+    return [{"word": w, "start": a, "end": b} for w, a, b in spec]
+
+
+words_ab = _w([(" Did", 0.0, 0.4), (" you", 0.4, 0.7), (" see", 0.7, 1.0), (" it?", 1.0, 1.5),
+               (" Yes,", 2.1, 2.5), (" I", 2.5, 2.7), (" did.", 2.7, 3.2)])
+seg_ab = {"start": 0.0, "end": 4.0, "text": "Did you see it? Yes, I did.", "words": words_ab, "source": "system"}
+audio_ab = voiced_arr([(0, 2.0, 0), (2.0, 4.0, 1)])
+idf = SpeakerIdentifier(embedder=_StubEmbedder(), tracker=SpeakerTracker(),
+                        segmenter=_FixedTurns([(0.0, 2.0), (2.0, 4.0)]))
+out = idf.label_segments("system", audio_ab, [seg_ab])
+check([(o["text"], o["speaker"]) for o in out] == [("Did you see it?", 1), ("Yes, I did.", 2)],
+      f"segment split at the turn, text and speaker per turn ({[(o['text'], o['speaker']) for o in out]})")
+check(abs(out[1]["start"] - 2.1) < 1e-9 and "words" not in out[0], "sub-segment timing from words; words dropped")
+check("words" in seg_ab and seg_ab["text"] == "Did you see it? Yes, I did.", "input segment not modified")
+
+trimmed = {**seg_ab, "text": "it? Yes, I did."}  # overlap dedup removed "Did you see"
+idf2 = SpeakerIdentifier(embedder=_StubEmbedder(), tracker=SpeakerTracker(),
+                         segmenter=_FixedTurns([(0.0, 2.0), (2.0, 4.0)]))
+out2 = idf2.label_segments("system", audio_ab, [trimmed])
+check([o["text"] for o in out2] == ["it?", "Yes, I did."], f"dedup-trimmed text split correctly ({[o['text'] for o in out2]})")
+
+garbled = {**seg_ab, "text": "Something else entirely."}
+idf3 = SpeakerIdentifier(embedder=_StubEmbedder(), tracker=SpeakerTracker(),
+                         segmenter=_FixedTurns([(0.0, 1.0), (1.0, 3.2)]))
+out3 = idf3.label_segments("system", audio_ab, [garbled])
+check(len(out3) == 1 and out3[0]["text"] == "Something else entirely." and out3[0]["speaker"] == 1,
+      "words not matching text -> segment kept whole, labeled from its longest turn")
+
+cjk = {"start": 0.0, "end": 4.0, "text": "你好吗？我很好。", "source": "system",
+       "words": _w([("你", 0.0, 0.4), ("好", 0.4, 0.8), ("吗？", 0.8, 1.4),
+                    ("我", 2.0, 2.4), ("很", 2.4, 2.7), ("好。", 2.7, 3.1)])}
+idf4 = SpeakerIdentifier(embedder=_StubEmbedder(), tracker=SpeakerTracker(),
+                         segmenter=_FixedTurns([(0.0, 2.0), (2.0, 4.0)]))
+check([o["text"] for o in idf4.label_segments("system", audio_ab, [cjk])] == ["你好吗？", "我很好。"],
+      "languages without spaces split correctly")
+
+eng6 = FakeEngine()
+wsplit = eng6.register(audio_ab, seg_ab["text"], [dict(seg_ab)])
+res7 = run_windows(eng6, [AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: wsplit})],
+                   speaker_identifier=SpeakerIdentifier(embedder=_StubEmbedder(), tracker=SpeakerTracker(),
+                                                        segmenter=_FixedTurns([(0.0, 2.0), (2.0, 4.0)])))
+check([s["speaker"] for s in res7[0].segments] == [1, 2] and all("words" not in s for s in res7[0].segments),
+      "pipeline emits split, speaker-tagged segments without word lists")
+eng7 = FakeEngine()
+wplain = eng7.register(audio_ab, seg_ab["text"], [dict(seg_ab)])
+res9 = run_windows(eng7, [AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: wplain})])
+check("words" not in res9[0].segments[0] and "speaker" not in res9[0].segments[0],
+      "speaker ID off: no words or speaker keys leak into results")
 
 print("== Silent-capture watchdog (_SilenceMonitor) ==")
 mon = _SilenceMonitor(alert_s=60, repeat_s=120)

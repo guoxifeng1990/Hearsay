@@ -18,7 +18,11 @@ from hearsay.output.formatter import format_timestamp, segment_label
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionEngine
 from hearsay.transcription.pipeline import TranscriptionPipeline
-from hearsay.transcription.speaker_id import SpeakerIdentifier, download_speaker_model
+from hearsay.transcription.speaker_id import (
+    SpeakerIdentifier,
+    SpeakerSegmenter,
+    download_speaker_model,
+)
 from hearsay.ui.about_window import AboutWindow
 from hearsay.ui.live_view import LiveTranscriptWindow
 from hearsay.ui.settings_window import SettingsWindow
@@ -134,6 +138,8 @@ class HearsayApp:
             compute_type=self._config.compute_type,
             language=self._config.language,
             vad_filter=self._config.vad_filter,
+            # Word timing lets speaker identification split text at turns.
+            word_timestamps=self._config.speaker_identification,
         )
 
         engine = self._engine
@@ -150,6 +156,8 @@ class HearsayApp:
             speaker_identifier = (
                 self._load_speaker_identifier() if want_speakers else None
             )
+            if speaker_identifier is None:
+                engine.word_timestamps = False  # only useful for speaker turns
 
             # The user may have stopped (or restarted) the session while the
             # model was loading — don't start components for a dead session.
@@ -190,7 +198,7 @@ class HearsayApp:
         safe_after(self._root, 0, lambda: self._ensure_live_view().set_status("Loading model..."))
 
     def _load_speaker_identifier(self) -> SpeakerIdentifier | None:
-        """Download (first use) and load the speaker model, off the UI thread.
+        """Download (first use) and load the speaker models, off the UI thread.
 
         Speaker identification is an extra: if it can't be set up (offline
         on first use, corrupt download...) the session still records and
@@ -203,14 +211,14 @@ class HearsayApp:
                     lambda m=msg: self._live_view.set_status(m) if self._live_view else None,
                 )
             )
-            identifier = SpeakerIdentifier()
+            identifier = SpeakerIdentifier(segmenter=SpeakerSegmenter())
             identifier.load()
             return identifier
         except Exception:
             log.warning("Speaker identification unavailable", exc_info=True)
             if self._tray:
                 self._tray.notify(
-                    "Speaker identification is unavailable (the speaker model could "
+                    "Speaker identification is unavailable (the speaker models could "
                     "not be downloaded or loaded). Recording continues without it."
                 )
             return None

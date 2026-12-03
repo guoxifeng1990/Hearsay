@@ -36,7 +36,7 @@ class AppConfig:
     language: str = "en"
     vad_filter: bool = True
     # Tell individual voices apart within each source ("Remote 1", "Remote 2").
-    # Off by default: downloads a ~26 MB model on first use.
+    # Off by default: downloads ~33 MB of models on first use.
     speaker_identification: bool = False
 
     # Output

@@ -187,7 +187,7 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             scroll,
             text="Labels each voice (Remote 1, Remote 2, Local 1...). Runs locally;\n"
-                 "downloads a 26 MB model the first time.",
+                 "downloads ~33 MB of models the first time.",
             font=("Segoe UI", 10), text_color="gray", justify="left",
         ).pack(anchor="w", padx=15)
 

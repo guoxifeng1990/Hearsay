@@ -17,7 +17,7 @@ class TranscriptionResult:
     """Result from transcribing one audio chunk."""
 
     text: str
-    segments: list[dict]  # [{start, end, text, source?}, ...]
+    segments: list[dict]  # [{start, end, text, words?, source?, speaker?}, ...]
     language: str
     language_probability: float
     chunk_index: int
@@ -34,12 +34,16 @@ class TranscriptionEngine:
         compute_type: str = "int8",
         language: str = "en",
         vad_filter: bool = True,
+        word_timestamps: bool = False,
     ) -> None:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
         self.language = language
         self.vad_filter = vad_filter
+        # Per-word timing lets speaker identification split a segment's text
+        # at a speaker turn. Costs an extra alignment pass, so only on demand.
+        self.word_timestamps = word_timestamps
         self._model = None
 
     def load(self) -> None:
@@ -83,16 +87,22 @@ class TranscriptionEngine:
             language=self.language if self.language else None,
             vad_filter=self.vad_filter,
             vad_parameters={"min_silence_duration_ms": 500},
+            word_timestamps=self.word_timestamps,
         )
 
         segments = []
         texts = []
         for seg in segments_iter:
-            segments.append({
+            entry = {
                 "start": seg.start,
                 "end": seg.end,
                 "text": seg.text.strip(),
-            })
+            }
+            if self.word_timestamps and seg.words:
+                entry["words"] = [
+                    {"start": w.start, "end": w.end, "word": w.word} for w in seg.words
+                ]
+            segments.append(entry)
             texts.append(seg.text.strip())
 
         full_text = " ".join(texts)

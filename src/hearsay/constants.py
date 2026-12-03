@@ -51,6 +51,16 @@ SPEAKER_MODEL_URL = (
     "speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx"
 )
 SPEAKER_MODEL_SHA256 = "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012"
+# pyannote segmentation 3.0 (MIT, (c) CNRS), ONNX export from sherpa-onnx:
+# splits Whisper segments at speaker turns. ~7 MB archive, model extracted.
+SEGMENTATION_MODEL_FILE = "pyannote_segmentation_3.0.onnx"
+SEGMENTATION_MODEL_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+    "speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"
+)
+SEGMENTATION_MODEL_SHA256 = "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488"
+SEGMENTATION_MODEL_TAR_MEMBER = "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
+SEGMENTATION_MIN_TURN_S = 0.5  # shorter detected turns are merged into a neighbour
 SPEAKER_MATCH_THRESHOLD = 0.4  # cosine similarity to join an existing speaker
 SPEAKER_MIN_EMBED_S = 0.5      # shorter segments aren't embedded at all
 SPEAKER_MIN_NEW_S = 1.5        # shorter segments never create a new speaker

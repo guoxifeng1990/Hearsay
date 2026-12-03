@@ -105,7 +105,7 @@ class TranscriptionPipeline(StoppableThread):
                     ]
                 if source == AUDIO_SOURCE_SYSTEM:
                     system_words = self._normalized_words(result.text)
-                self._label_speakers(source, audio, segments)
+                segments = self._label_speakers(source, audio, segments)
                 tagged_segments.extend(segments)
 
             elapsed = time.perf_counter() - t0
@@ -133,16 +133,18 @@ class TranscriptionPipeline(StoppableThread):
         except Exception:
             log.error("Transcription failed for chunk %d", chunk.index, exc_info=True)
 
-    def _label_speakers(self, source: str, audio, segments: list[dict]) -> None:
-        """Tag segments with speaker numbers; never let a failure cost the text."""
-        if self.speaker_identifier is None or not segments:
-            return
-        try:
-            self.speaker_identifier.label_segments(source, audio, segments)
-        except Exception:
-            log.warning("Speaker identification failed for this window", exc_info=True)
-            for seg in segments:
-                seg.pop("speaker", None)
+    def _label_speakers(self, source: str, audio, segments: list[dict]) -> list[dict]:
+        """Tag segments with speaker numbers (possibly splitting them at
+        speaker turns); never let a failure cost the text."""
+        if self.speaker_identifier is not None and segments:
+            try:
+                return self.speaker_identifier.label_segments(source, audio, segments)
+            except Exception:
+                log.warning("Speaker identification failed for this window", exc_info=True)
+        return [
+            {k: v for k, v in seg.items() if k not in ("speaker", "words")}
+            for seg in segments
+        ]
 
     @staticmethod
     def _normalize(word: str) -> str:
