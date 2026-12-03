@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from hearsay.constants import SOURCE_LABELS
+
 
 def format_timestamp(seconds: float) -> str:
     """Format seconds into H:MM:SS or M:SS."""
@@ -14,6 +16,20 @@ def format_timestamp(seconds: float) -> str:
     if h > 0:
         return f"{h}:{m:02d}:{s:02d}"
     return f"{m}:{s:02d}"
+
+
+def segment_label(seg: dict) -> str | None:
+    """Speaker label for a segment: 'Remote', 'Local', or 'Remote 2' etc.
+
+    The number is present only when speaker identification tagged the
+    segment; numbering is per source.
+    """
+    source = seg.get("source")
+    if not source:
+        return None
+    label = SOURCE_LABELS.get(source, source.title())
+    speaker = seg.get("speaker")
+    return f"{label} {speaker}" if speaker else label
 
 
 def format_duration(seconds: float) -> str:

@@ -7,7 +7,9 @@ in seconds:
 
 Covers: per-source overlap dedup, fuzzy echo guard, segment merge/sort,
 source-label placement (switches, single-source, gap paragraphs),
-post-process label preservation, and empty-session output.
+post-process label preservation, empty-session output, and speaker
+identification (tracker clustering, per-voice labels, single-voice collapse,
+failure isolation, fbank shape).
 """
 import queue
 import re
@@ -31,6 +33,7 @@ from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionResult
 from hearsay.transcription.pipeline import TranscriptionPipeline
+from hearsay.transcription.speaker_id import SpeakerIdentifier, SpeakerTracker, kaldi_fbank
 
 OUT = Path(tempfile.mkdtemp(prefix="hearsay_test_"))
 
@@ -75,10 +78,11 @@ def new_arr():
     return np.random.default_rng(_counter).random(16000).astype(np.float32)
 
 
-def run_windows(engine, windows):
+def run_windows(engine, windows, speaker_identifier=None):
     """Feed AudioChunks through a pipeline synchronously, return results."""
     aq, tq = queue.Queue(), queue.Queue()
-    pipe = TranscriptionPipeline(audio_queue=aq, transcript_queue=tq, engine=engine)
+    pipe = TranscriptionPipeline(audio_queue=aq, transcript_queue=tq, engine=engine,
+                                 speaker_identifier=speaker_identifier)
     for w in windows:
         pipe._process_window(w)
     results = []
@@ -195,6 +199,118 @@ writer3.post_process()
 content3 = writer3.file_path.read_text(encoding="utf-8")
 check("No speech was captured during this session." in content3, "empty-session note present")
 check(not writer3.body_written, "body_written False for empty session")
+
+
+print("== Speaker tracker (online clustering) ==")
+_dim = 16
+_basis = np.eye(_dim, dtype=np.float32)
+
+
+def _voice(i, noise=0.25, seed=0):
+    """Unit embedding near basis vector i (a synthetic 'voice')."""
+    v = _basis[i] + np.random.default_rng(seed).normal(0, noise, _dim).astype(np.float32) / np.sqrt(_dim)
+    return v / np.linalg.norm(v)
+
+
+tr = SpeakerTracker(threshold=0.4, min_new_s=1.5, max_speakers=3)
+seq = [tr.assign("system", _voice(v, seed=k), 3.0) for k, v in enumerate([0, 1, 0, 2, 1, 0])]
+check(seq == [1, 2, 1, 3, 2, 1], f"three voices numbered in order of appearance ({seq})")
+check(tr.assign("system", _voice(1, seed=50), 0.8) == 2, "short segment matching a voice joins it")
+check(tr.assign("system", _voice(5, seed=51), 0.8) == 2, "short unknown segment never creates a speaker")
+check(tr.assign("system", None, 0.3) == 2, "unembeddable segment continues the current speaker")
+check(tr.assign("system", _voice(6, seed=52), 4.0) in (1, 2, 3), "speaker cap respected")
+check(tr.speaker_count("system") == 3, f"cap: 3 speakers max ({tr.speaker_count('system')})")
+check(tr.assign("microphone", _voice(0, seed=60), 3.0) == 1, "numbering is per source")
+
+tr2 = SpeakerTracker()
+check(tr2.assign("system", None, 0.3) == 1, "very first segment unembeddable -> speaker 1")
+check(tr2.assign("system", _voice(3, seed=70), 3.0) == 1, "first real voice reuses placeholder (no gap)")
+check(tr2.assign("system", _voice(4, seed=71), 3.0) == 2, "next voice is speaker 2")
+
+print("== Speaker labels end to end (stub embedder) ==")
+
+
+class _StubEmbedder:
+    """Maps audio identity -> a voice; embeds by reading a marker sample."""
+
+    def embed(self, audio):
+        return _voice(int(round(float(audio[0]))), noise=0.05, seed=int(audio[1] * 1000))
+
+
+def voiced_arr(spans):
+    """16 kHz array whose samples encode a voice id per (start, end, voice) span."""
+    arr = np.zeros(16000 * 30, dtype=np.float32)
+    for k, (a, b, v) in enumerate(spans):
+        arr[int(a * 16000):int(b * 16000)] = v
+        arr[int(a * 16000) + 1] = (k + 1) / 1000  # varies the noise seed
+    return arr
+
+
+eng3 = FakeEngine()
+ws0 = eng3.register(voiced_arr([(0, 4, 0), (5, 9, 1), (10, 13, 0)]),
+                    "Welcome everyone to the call. Thanks for having me today. Let us begin with updates.",
+                    [{"start": 0.0, "end": 4.0, "text": "Welcome everyone to the call."},
+                     {"start": 5.0, "end": 9.0, "text": "Thanks for having me today."},
+                     {"start": 10.0, "end": 13.0, "text": "Let us begin with updates."}])
+wm0 = eng3.register(voiced_arr([(14, 17, 2)]), "I have a question about that.",
+                    [{"start": 14.0, "end": 17.0, "text": "I have a question about that."}])
+ws1 = eng3.register(voiced_arr([(1, 5, 1)]), "Sure go ahead and ask it now.",
+                    [{"start": 1.0, "end": 5.0, "text": "Sure go ahead and ask it now."}])
+ident = SpeakerIdentifier(embedder=_StubEmbedder(), tracker=SpeakerTracker())
+results4 = run_windows(eng3, [
+    AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: ws0, AUDIO_SOURCE_MIC: wm0}),
+    AudioChunk(1, 30.0, {AUDIO_SOURCE_SYSTEM: ws1}),
+], speaker_identifier=ident)
+spk = [(s["source"], s["speaker"]) for r in results4 for s in r.segments]
+check(spk == [("system", 1), ("system", 2), ("system", 1), ("microphone", 1), ("system", 2)],
+      f"segments carry per-source speaker numbers ({spk})")
+
+writer4 = MarkdownWriter(OUT, title="Test Speakers")
+for r in results4:
+    writer4.append(r)
+writer4.finalize(total_duration=40)
+writer4.post_process()
+content4 = writer4.file_path.read_text(encoding="utf-8")
+print("---- transcript ----")
+print(content4)
+print("--------------------")
+labels4 = re.findall(r"\*\*([A-Za-z]+(?: \d+)?):\*\*", content4)
+check(labels4 == ["Remote 1", "Remote 2", "Remote 1", "Local", "Remote 2"],
+      f"label on every voice change; single-voice Local collapsed ({labels4})")
+check("**Remote 1:** Welcome" in content4, "numbered label at top")
+
+eng4 = FakeEngine()
+wsolo = eng4.register(voiced_arr([(0, 4, 3), (6, 9, 3)]), "One voice only. Still the same voice.",
+                      [{"start": 0.0, "end": 4.0, "text": "One voice only."},
+                       {"start": 6.0, "end": 9.0, "text": "Still the same voice."}])
+res5 = run_windows(eng4, [AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: wsolo})],
+                   speaker_identifier=SpeakerIdentifier(embedder=_StubEmbedder(), tracker=SpeakerTracker()))
+writer5 = MarkdownWriter(OUT, title="Test One Voice")
+for r in res5:
+    writer5.append(r)
+writer5.finalize(total_duration=10)
+writer5.post_process()
+content5 = writer5.file_path.read_text(encoding="utf-8")
+check(content5.count("**Remote:**") == 1 and "Remote 1" not in content5,
+      "single-voice session reads exactly like before (one 'Remote' label)")
+
+
+class _BrokenIdentifier:
+    def label_segments(self, source, audio, segments):
+        segments[0]["speaker"] = 1
+        raise RuntimeError("model exploded")
+
+
+eng5 = FakeEngine()
+wb = eng5.register(new_arr(), "Text must survive.", [{"start": 0.0, "end": 2.0, "text": "Text must survive."}])
+res6 = run_windows(eng5, [AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: wb})], speaker_identifier=_BrokenIdentifier())
+check(len(res6) == 1 and res6[0].segments[0]["text"] == "Text must survive.",
+      "speaker-ID failure never loses transcript text")
+check("speaker" not in res6[0].segments[0], "partial speaker tags cleared after failure")
+
+feats = kaldi_fbank(np.zeros(16000, dtype=np.float32))
+check(feats.shape == (98, 80), f"fbank: 1s -> 98 frames x 80 mels ({feats.shape})")
+check(kaldi_fbank(np.zeros(100, dtype=np.float32)).shape == (0, 80), "fbank: sub-frame audio -> empty")
 
 print("== Silent-capture watchdog (_SilenceMonitor) ==")
 mon = _SilenceMonitor(alert_s=60, repeat_s=120)

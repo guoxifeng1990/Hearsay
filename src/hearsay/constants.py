@@ -42,6 +42,20 @@ SOURCE_LABELS = {
     AUDIO_SOURCE_MIC: "Local",
 }
 
+# Speaker identification (optional, off by default). A WeSpeaker ResNet34
+# voice-embedding model (~26 MB, ONNX, trained on VoxCeleb) is downloaded on
+# first use into the models cache and pinned by checksum.
+SPEAKER_MODEL_FILE = "wespeaker_en_voxceleb_resnet34_LM.onnx"
+SPEAKER_MODEL_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+    "speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx"
+)
+SPEAKER_MODEL_SHA256 = "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012"
+SPEAKER_MATCH_THRESHOLD = 0.4  # cosine similarity to join an existing speaker
+SPEAKER_MIN_EMBED_S = 0.5      # shorter segments aren't embedded at all
+SPEAKER_MIN_NEW_S = 1.5        # shorter segments never create a new speaker
+SPEAKER_MAX_PER_SOURCE = 8     # cap on distinct speakers per source
+
 # Windows quieter than this RMS are treated as silence and not transcribed
 SILENCE_RMS_FLOOR = 1e-4
 

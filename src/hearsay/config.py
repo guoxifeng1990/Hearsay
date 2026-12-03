@@ -35,6 +35,9 @@ class AppConfig:
     device: str = "cpu"
     language: str = "en"
     vad_filter: bool = True
+    # Tell individual voices apart within each source ("Remote 1", "Remote 2").
+    # Off by default: downloads a ~26 MB model on first use.
+    speaker_identification: bool = False
 
     # Output
     output_dir: str = field(default_factory=lambda: str(get_default_output_dir()))

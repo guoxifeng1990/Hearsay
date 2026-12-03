@@ -16,6 +16,7 @@ No API calls, no cloud services -- everything runs on your machine.
 - **System audio capture** -- record what your speakers play (YouTube, Teams, podcasts, etc.) via WASAPI loopback
 - **Microphone capture** -- record from your mic, or capture both sources together
 - **Speaker-source labels** -- transcripts mark every switch between **Remote** (system audio) and **Local** (microphone) speech with a bold label, so conversations read like a dialogue
+- **Speaker identification (optional)** -- turn on *Identify individual speakers* in Settings to tell voices apart within each source (**Remote 1**, **Remote 2**, **Local 1**...). Runs locally with a small voice-embedding model (~26 MB, downloaded on first use); speakers are anonymous numbers, not names
 - **Real-time transcription** -- text appears in a live view window as you record
 - **Local AI** -- uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2), no internet required after model download
 - **GPU + CPU** -- auto-detects NVIDIA GPU; works on CPU with INT8 quantization
@@ -79,6 +80,8 @@ Uninstall silently:
 
 In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech.
 
+With **Identify individual speakers** enabled (Settings), each voice within a source gets its own number -- e.g. three people on a Teams call become **Remote 1**, **Remote 2** and **Remote 3**. A source that turns out to have only one voice keeps its plain label. Speakers are numbered in order of first appearance within a session; a quick back-and-forth inside a single sentence may be attributed to one speaker.
+
 ## Hardware Requirements
 
 | Setup | Recommended Model | Speed |
@@ -106,7 +109,8 @@ src/hearsay/
 │   ├── gpu_detect.py        # Detect CUDA, recommend model
 │   ├── model_manager.py     # Download and cache Whisper models
 │   ├── engine.py            # TranscriptionEngine (faster-whisper)
-│   └── pipeline.py          # TranscriptionPipeline thread
+│   ├── pipeline.py          # TranscriptionPipeline thread
+│   └── speaker_id.py        # Optional speaker identification (ONNX embeddings + clustering)
 ├── output/
 │   ├── formatter.py         # Timestamp formatting
 │   └── markdown_writer.py   # Write .md transcripts
@@ -156,6 +160,7 @@ See [RELEASING.md](RELEASING.md) for instructions on creating GitHub releases wi
 
 - **Python 3.11+**
 - **faster-whisper** -- CTranslate2-based Whisper inference
+- **onnxruntime** -- speaker-embedding model ([WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34) for speaker identification
 - **PyAudioWPatch** -- WASAPI loopback recording
 - **sounddevice** -- Microphone capture
 - **customtkinter** -- Modern UI

@@ -179,6 +179,18 @@ class SettingsWindow(ctk.CTkToplevel):
             scroll, text="Enable VAD filter (recommended)", variable=self._vad_var
         ).pack(anchor="w", padx=15, pady=(15, 5))
 
+        # ── Speaker identification ──
+        self._speakers_var = ctk.BooleanVar(value=self._config.speaker_identification)
+        ctk.CTkCheckBox(
+            scroll, text="Identify individual speakers", variable=self._speakers_var
+        ).pack(anchor="w", padx=15, pady=(10, 0))
+        ctk.CTkLabel(
+            scroll,
+            text="Labels each voice (Remote 1, Remote 2, Local 1...). Runs locally;\n"
+                 "downloads a 26 MB model the first time.",
+            font=("Segoe UI", 10), text_color="gray", justify="left",
+        ).pack(anchor="w", padx=15)
+
         # ── Output Directory ──
         ctk.CTkLabel(scroll, text="Output Directory", font=("Segoe UI", 14, "bold")).pack(
             anchor="w", pady=(15, 5)
@@ -223,6 +235,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._config.device = self._device_var.get()
         self._config.language = self._lang_var.get()
         self._config.vad_filter = self._vad_var.get()
+        self._config.speaker_identification = self._speakers_var.get()
         self._config.output_dir = self._dir_var.get()
         self._config_manager.save()
         log.info("Settings saved")

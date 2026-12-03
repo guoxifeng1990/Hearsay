@@ -11,6 +11,7 @@ from hearsay.constants import PARAGRAPH_GAP_S, SOURCE_LABELS
 from hearsay.output.formatter import (
     clean_transcript_text,
     make_title,
+    segment_label,
 )
 from hearsay.transcription.engine import TranscriptionResult
 
@@ -19,12 +20,13 @@ log = logging.getLogger(__name__)
 # Markers used to split header / body / footer for post-processing
 _FOOTER_MARKER = "\n---\n"
 
-# Speaker-source label inserted whenever the audio source changes,
-# e.g. "**Remote:** ". post_process() must leave these intact.
+# Speaker label inserted whenever the speaker changes, e.g. "**Remote:** ",
+# or "**Remote 2:** " with speaker identification on. post_process() must
+# leave these intact.
 _LABEL_RE = re.compile(
     r"(\*\*(?:"
     + "|".join(re.escape(label) for label in SOURCE_LABELS.values())
-    + r"):\*\* )"
+    + r")(?: \d+)?:\*\* )"
 )
 
 
@@ -43,8 +45,10 @@ class MarkdownWriter:
 
         # Track absolute timing across chunks for gap-based paragraph breaks
         self._last_segment_end: float | None = None
-        self._last_source: str | None = None
+        self._last_label: str | None = None
         self._language: str = "en"
+        # source -> speaker numbers seen (speaker identification only)
+        self._speakers_seen: dict[str, set[int]] = {}
 
     @property
     def body_written(self) -> bool:
@@ -61,9 +65,10 @@ class MarkdownWriter:
     def append(self, result: TranscriptionResult) -> None:
         """Append a transcription result using segment-level gap detection.
 
-        A bold source label is inserted whenever the audio source changes
-        (a single-source recording therefore gets exactly one label at the
-        top). Within a source, a long silence still starts a new paragraph.
+        A bold label is inserted whenever the speaker changes — the audio
+        source, or with speaker identification the individual voice within
+        a source (a single-voice recording therefore gets exactly one label
+        at the top). Within a speaker, a long silence starts a new paragraph.
         """
         if not self._header_written:
             self._write_header()
@@ -81,16 +86,17 @@ class MarkdownWriter:
             if not seg_text:
                 continue
             seg_start = result.window_start + seg["start"]
-            source = seg.get("source")
+            label = segment_label(seg)
+            if seg.get("source") and seg.get("speaker"):
+                self._speakers_seen.setdefault(seg["source"], set()).add(seg["speaker"])
 
-            if source and source != self._last_source:
-                label = SOURCE_LABELS.get(source, source.title())
+            if label and label != self._last_label:
                 first = not self._body_written and not pieces
                 pieces.append(
                     ("" if first else "\n\n")
                     + f"**{label}:** "
                 )
-                self._last_source = source
+                self._last_label = label
             elif self._last_segment_end is not None:
                 gap = seg_start - self._last_segment_end
                 pieces.append("\n\n" if gap >= PARAGRAPH_GAP_S else " ")
@@ -156,13 +162,27 @@ class MarkdownWriter:
         body = content[header_end:footer_idx]
         footer = content[footer_idx:]
 
-        cleaned = self._clean_body(body)
+        cleaned = self._clean_body(self._collapse_single_speakers(body))
 
         self.file_path.write_text(
             header + cleaned + "\n" + footer,
             encoding="utf-8",
         )
         log.info("Post-processed transcript: %s", self.file_path)
+
+    def _collapse_single_speakers(self, body: str) -> str:
+        """Drop the number from a source that turned out to have one voice.
+
+        Speaker numbers are assigned live, before it is known how many
+        voices a source will have; "Remote 1" alone in a transcript is just
+        noise, so it becomes "Remote" again.
+        """
+        for source, speakers in self._speakers_seen.items():
+            if len(speakers) == 1:
+                label = SOURCE_LABELS.get(source, source.title())
+                (n,) = speakers
+                body = body.replace(f"**{label} {n}:** ", f"**{label}:** ")
+        return body
 
     def _clean_body(self, body: str) -> str:
         """Clean transcript text while leaving source labels intact.

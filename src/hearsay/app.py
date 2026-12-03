@@ -13,11 +13,12 @@ import customtkinter as ctk
 
 from hearsay.audio.recorder import AudioRecorder
 from hearsay.config import ConfigManager
-from hearsay.constants import APP_NAME, LIVE_VIEW_POLL_MS, SOURCE_LABELS
-from hearsay.output.formatter import format_timestamp
+from hearsay.constants import APP_NAME, LIVE_VIEW_POLL_MS
+from hearsay.output.formatter import format_timestamp, segment_label
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionEngine
 from hearsay.transcription.pipeline import TranscriptionPipeline
+from hearsay.transcription.speaker_id import SpeakerIdentifier, download_speaker_model
 from hearsay.ui.about_window import AboutWindow
 from hearsay.ui.live_view import LiveTranscriptWindow
 from hearsay.ui.settings_window import SettingsWindow
@@ -136,6 +137,7 @@ class HearsayApp:
         )
 
         engine = self._engine
+        want_speakers = self._config.speaker_identification
 
         def load_and_start() -> None:
             # Wait for any pending teardown to complete first so the old
@@ -145,6 +147,9 @@ class HearsayApp:
                 self._teardown_thread = None
 
             engine.load()
+            speaker_identifier = (
+                self._load_speaker_identifier() if want_speakers else None
+            )
 
             # The user may have stopped (or restarted) the session while the
             # model was loading — don't start components for a dead session.
@@ -158,6 +163,7 @@ class HearsayApp:
                 audio_queue=audio_queue,
                 transcript_queue=transcript_queue,
                 engine=engine,
+                speaker_identifier=speaker_identifier,
             )
             self._pipeline.start()
 
@@ -182,6 +188,32 @@ class HearsayApp:
 
         # Update live view
         safe_after(self._root, 0, lambda: self._ensure_live_view().set_status("Loading model..."))
+
+    def _load_speaker_identifier(self) -> SpeakerIdentifier | None:
+        """Download (first use) and load the speaker model, off the UI thread.
+
+        Speaker identification is an extra: if it can't be set up (offline
+        on first use, corrupt download...) the session still records and
+        transcribes, just without per-voice labels — and the user is told.
+        """
+        try:
+            download_speaker_model(
+                progress_callback=lambda msg: safe_after(
+                    self._root, 0,
+                    lambda m=msg: self._live_view.set_status(m) if self._live_view else None,
+                )
+            )
+            identifier = SpeakerIdentifier()
+            identifier.load()
+            return identifier
+        except Exception:
+            log.warning("Speaker identification unavailable", exc_info=True)
+            if self._tray:
+                self._tray.notify(
+                    "Speaker identification is unavailable (the speaker model could "
+                    "not be downloaded or loaded). Recording continues without it."
+                )
+            return None
 
     def _on_recording_started(self) -> None:
         """Called on main thread after model loaded and recording started."""
@@ -393,7 +425,7 @@ class HearsayApp:
     def _format_live_line(result, seg: dict) -> str:
         """Format one segment for the live view, including its source label."""
         ts = format_timestamp(result.window_start + seg["start"])
-        label = SOURCE_LABELS.get(seg.get("source", ""))
+        label = segment_label(seg)
         if label:
             return f"[{ts}] [{label}] {seg['text']}"
         return f"[{ts}] {seg['text']}"

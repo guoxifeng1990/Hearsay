@@ -11,6 +11,7 @@ import time
 from hearsay.audio.recorder import AudioChunk
 from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
 from hearsay.transcription.engine import TranscriptionEngine, TranscriptionResult
+from hearsay.transcription.speaker_id import SpeakerIdentifier
 from hearsay.utils.threading_utils import StoppableThread
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,8 @@ class TranscriptionPipeline(StoppableThread):
         audio_queue: Input queue of AudioChunk objects.
         transcript_queue: Output queue of TranscriptionResult objects.
         engine: Configured TranscriptionEngine (model already loaded).
+        speaker_identifier: Optional loaded SpeakerIdentifier; when given,
+            each segment also carries a per-source ``speaker`` number.
     """
 
     _TAIL_WORD_COUNT = 15  # words kept from previous chunk for overlap matching
@@ -38,11 +41,13 @@ class TranscriptionPipeline(StoppableThread):
         audio_queue: queue.Queue,
         transcript_queue: queue.Queue,
         engine: TranscriptionEngine,
+        speaker_identifier: SpeakerIdentifier | None = None,
     ) -> None:
         super().__init__(name="TranscriptionPipeline")
         self.audio_queue = audio_queue
         self.transcript_queue = transcript_queue
         self.engine = engine
+        self.speaker_identifier = speaker_identifier
         self._prev_tails: dict[str, list[str]] = {}  # source -> tail words
 
     def run(self) -> None:
@@ -100,6 +105,7 @@ class TranscriptionPipeline(StoppableThread):
                     ]
                 if source == AUDIO_SOURCE_SYSTEM:
                     system_words = self._normalized_words(result.text)
+                self._label_speakers(source, audio, segments)
                 tagged_segments.extend(segments)
 
             elapsed = time.perf_counter() - t0
@@ -126,6 +132,17 @@ class TranscriptionPipeline(StoppableThread):
             ))
         except Exception:
             log.error("Transcription failed for chunk %d", chunk.index, exc_info=True)
+
+    def _label_speakers(self, source: str, audio, segments: list[dict]) -> None:
+        """Tag segments with speaker numbers; never let a failure cost the text."""
+        if self.speaker_identifier is None or not segments:
+            return
+        try:
+            self.speaker_identifier.label_segments(source, audio, segments)
+        except Exception:
+            log.warning("Speaker identification failed for this window", exc_info=True)
+            for seg in segments:
+                seg.pop("speaker", None)
 
     @staticmethod
     def _normalize(word: str) -> str:
